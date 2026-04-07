@@ -21,13 +21,12 @@ const LOGS_DIR = path.join(BUNDLE_DIR, 'logs', projectKey);
 const FILES = {
   systemPrompt: path.join(SHARED_DIR, 'system_prompt.md'),
   agencyKnowledge: path.join(SHARED_DIR, 'agency_knowledge.md'),
-  agencyRules: path.join(SHARED_DIR, 'agency_rules.json'),
-  caseStatusFlow: path.join(SHARED_DIR, 'case_status_flow.json'),
-  caseUpdatePolicy: path.join(SHARED_DIR, 'case_update_policy.json'),
+  agencyOperatingRules: path.join(SHARED_DIR, 'agency_operating_rules.md'),
   contactStatusTemplate: path.join(SHARED_DIR, 'contact_status.template.json'),
   caseStateTemplate: path.join(projectDir, 'case_state.template.json'),
   projectKnowledge: path.join(projectDir, 'project_knowledge.md'),
-  projectConfig: path.join(projectDir, 'project_config.json')
+  projectMeta: path.join(projectDir, 'project_meta.json'),
+  projectRules: path.join(projectDir, 'project_rules.md')
 };
 const initialInput = cli.initialInput || 'Начни переписку первым сообщением блогеру.';
 
@@ -48,7 +47,7 @@ const bundle = buildBundle();
 const conversation = await client.conversations.create({
   metadata: {
     flow: 'project-context',
-    project_id: bundle.projectConfig.project_id,
+    project_id: bundle.projectMeta.project_id,
     case_id: bundle.caseState.case_id,
   },
 });
@@ -87,13 +86,12 @@ function buildBundle() {
   return {
     systemPrompt: readText(FILES.systemPrompt),
     agencyKnowledge: readText(FILES.agencyKnowledge),
-    agencyRules: readJson(FILES.agencyRules),
+    agencyOperatingRules: readText(FILES.agencyOperatingRules),
     projectKnowledge: readText(FILES.projectKnowledge),
-    projectConfig: readJson(FILES.projectConfig),
+    projectMeta: readJson(FILES.projectMeta),
+    projectRules: readText(FILES.projectRules),
     caseState: readJson(FILES.caseStateTemplate),
-    contactStatus: readJson(FILES.contactStatusTemplate),
-    caseStatusFlow: readJson(FILES.caseStatusFlow),
-    caseUpdatePolicy: readJson(FILES.caseUpdatePolicy)
+    contactStatus: readJson(FILES.contactStatusTemplate)
   };
 }
 
@@ -101,12 +99,11 @@ function buildBootstrapItems(bundle) {
   return [
     { role: 'system', content: bundle.systemPrompt },
     { role: 'developer', content: `AGENCY_KNOWLEDGE_MD\n${bundle.agencyKnowledge}` },
-    { role: 'developer', content: `AGENCY_RULES_JSON\n${JSON.stringify(bundle.agencyRules, null, 2)}` },
-    { role: 'developer', content: `PROJECT_CONFIG_JSON\n${JSON.stringify(bundle.projectConfig, null, 2)}` },
+    { role: 'developer', content: `AGENCY_OPERATING_RULES_MD\n${bundle.agencyOperatingRules}` },
+    { role: 'developer', content: `PROJECT_META_JSON\n${JSON.stringify(bundle.projectMeta, null, 2)}` },
     { role: 'developer', content: `PROJECT_KNOWLEDGE_MD\n${bundle.projectKnowledge}` },
+    { role: 'developer', content: `PROJECT_RULES_MD\n${bundle.projectRules}` },
     { role: 'developer', content: `CONTACT_STATUS_JSON\n${JSON.stringify(bundle.contactStatus, null, 2)}` },
-    { role: 'developer', content: `CASE_STATUS_FLOW_JSON\n${JSON.stringify(bundle.caseStatusFlow, null, 2)}` },
-    { role: 'developer', content: `CASE_UPDATE_POLICY_JSON\n${JSON.stringify(bundle.caseUpdatePolicy, null, 2)}` },
   ];
 }
 
@@ -155,7 +152,7 @@ async function runTurn(turnInput) {
     model,
     conversation: conversation.id,
     input: turnInput,
-    prompt_cache_key: `project-context:${model}:${bundle.projectConfig.project_id}`,
+    prompt_cache_key: `project-context:${model}:${bundle.projectMeta.project_id}`,
     prompt_cache_retention: '24h',
   });
 
@@ -255,7 +252,7 @@ function updateCaseStateFromParsed(parsed) {
   const updates = parsed.fact_updates && typeof parsed.fact_updates === 'object' ? parsed.fact_updates : {};
 
   if (Object.hasOwn(updates, 'available_dates')) {
-    updates.available_dates = normalizeAvailableDates(updates.available_dates, bundle.projectConfig.placement_window?.after_date);
+    updates.available_dates = normalizeAvailableDates(updates.available_dates, bundle.projectMeta.placement_after_date);
   }
 
   for (const [key, value] of Object.entries(updates)) {
