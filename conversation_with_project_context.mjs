@@ -5,24 +5,31 @@ import { stdin as inputStream, stdout as outputStream } from 'node:process';
 import OpenAI from '/Users/mikeshestakov/eliza/node_modules/openai/index.mjs';
 
 const BUNDLE_DIR = '/Users/mikeshestakov/dialogs/prototype/minimal_request_bundle';
+const SHARED_DIR = path.join(BUNDLE_DIR, 'shared');
+const PROJECTS_DIR = path.join(BUNDLE_DIR, 'projects');
 const ELIZA_ENV_PATH = '/Users/mikeshestakov/eliza/.env';
-const LOGS_DIR = path.join(BUNDLE_DIR, 'logs');
-const FILES = {
-  systemPrompt: path.join(BUNDLE_DIR, '01_system_prompt.md'),
-  projectKnowledge: path.join(BUNDLE_DIR, '02_project_knowledge_file.md'),
-  projectConfig: path.join(BUNDLE_DIR, '03_project_config.json'),
-  caseState: path.join(BUNDLE_DIR, '04_case_state.json'),
-  contactStatus: path.join(BUNDLE_DIR, '05_contact_status.json'),
-  caseStatusFlow: path.join(BUNDLE_DIR, '07_case_status_flow.json'),
-  caseUpdatePolicy: path.join(BUNDLE_DIR, '08_case_update_policy.json')
-};
 
 loadEnvFile(ELIZA_ENV_PATH);
 
 const apiKey = process.env.ELIZA_KEY;
 const baseURL = process.env.ELIZA_BASE_URL ?? 'https://api.eliza.yandex.net/openai/v1';
 const model = process.env.ELIZA_RESPONSES_MODEL ?? 'gpt-5.4-mini';
-const initialInput = process.argv.slice(2).join(' ').trim() || 'Начни переписку первым сообщением блогеру.';
+const cli = parseCliArgs(process.argv.slice(2));
+const projectKey = cli.project;
+const projectDir = path.join(PROJECTS_DIR, projectKey);
+const LOGS_DIR = path.join(BUNDLE_DIR, 'logs', projectKey);
+const FILES = {
+  systemPrompt: path.join(SHARED_DIR, 'system_prompt.md'),
+  agencyKnowledge: path.join(SHARED_DIR, 'agency_knowledge.md'),
+  agencyRules: path.join(SHARED_DIR, 'agency_rules.json'),
+  caseStatusFlow: path.join(SHARED_DIR, 'case_status_flow.json'),
+  caseUpdatePolicy: path.join(SHARED_DIR, 'case_update_policy.json'),
+  contactStatusTemplate: path.join(SHARED_DIR, 'contact_status.template.json'),
+  caseStateTemplate: path.join(projectDir, 'case_state.template.json'),
+  projectKnowledge: path.join(projectDir, 'project_knowledge.md'),
+  projectConfig: path.join(projectDir, 'project_config.json')
+};
+const initialInput = cli.initialInput || 'Начни переписку первым сообщением блогеру.';
 
 if (!apiKey) {
   console.error('Missing ELIZA_KEY in .env or environment');
@@ -61,6 +68,7 @@ const rl = readline.createInterface({
 });
 
 console.log(`conversation_id=${conversation.id}`);
+console.log(`project=${projectKey}`);
 console.log(`log_file=${sessionLogPath}`);
 console.log('Type blogger messages below. Commands: /exit');
 
@@ -78,10 +86,12 @@ rl.close();
 function buildBundle() {
   return {
     systemPrompt: readText(FILES.systemPrompt),
+    agencyKnowledge: readText(FILES.agencyKnowledge),
+    agencyRules: readJson(FILES.agencyRules),
     projectKnowledge: readText(FILES.projectKnowledge),
     projectConfig: readJson(FILES.projectConfig),
-    caseState: readJson(FILES.caseState),
-    contactStatus: readJson(FILES.contactStatus),
+    caseState: readJson(FILES.caseStateTemplate),
+    contactStatus: readJson(FILES.contactStatusTemplate),
     caseStatusFlow: readJson(FILES.caseStatusFlow),
     caseUpdatePolicy: readJson(FILES.caseUpdatePolicy)
   };
@@ -90,6 +100,8 @@ function buildBundle() {
 function buildBootstrapItems(bundle) {
   return [
     { role: 'system', content: bundle.systemPrompt },
+    { role: 'developer', content: `AGENCY_KNOWLEDGE_MD\n${bundle.agencyKnowledge}` },
+    { role: 'developer', content: `AGENCY_RULES_JSON\n${JSON.stringify(bundle.agencyRules, null, 2)}` },
     { role: 'developer', content: `PROJECT_CONFIG_JSON\n${JSON.stringify(bundle.projectConfig, null, 2)}` },
     { role: 'developer', content: `PROJECT_KNOWLEDGE_MD\n${bundle.projectKnowledge}` },
     { role: 'developer', content: `CONTACT_STATUS_JSON\n${JSON.stringify(bundle.contactStatus, null, 2)}` },
@@ -113,6 +125,8 @@ function buildRuntimeTask(mode, latestIncomingMessage) {
       flags: {
         blogger_requires_prepay: false,
         smz_refuses_tgads: false,
+        blogger_refuses_sticker_pack: false,
+        blogger_requires_physical_product_only: false,
         needs_human_review: false,
       },
       summary_update: 'short string or empty string',
@@ -271,6 +285,8 @@ function updateCaseStateFromParsed(parsed) {
 
   syncBlocker(blockers, flags.blogger_requires_prepay === true, 'blogger_requires_prepay');
   syncBlocker(blockers, flags.smz_refuses_tgads === true, 'smz_refuses_tgads');
+  syncBlocker(blockers, flags.blogger_refuses_sticker_pack === true, 'blogger_refuses_sticker_pack');
+  syncBlocker(blockers, flags.blogger_requires_physical_product_only === true, 'blogger_requires_physical_product_only');
 
   if (updates.accepts_postpay === true) {
     blockers.delete('blogger_requires_prepay');
@@ -286,6 +302,7 @@ function updateCaseStateFromParsed(parsed) {
 
   bundle.caseState = nextState;
 }
+
 
 function normalizeAvailableDates(value, afterDate) {
   if (!Array.isArray(value)) return value;
@@ -376,4 +393,45 @@ function extractOutputText(payload) {
 
 function appendLogEntry(entry) {
   fs.appendFileSync(sessionLogPath, `${JSON.stringify(entry)}\n`, 'utf8');
+}
+
+function parseCliArgs(args) {
+  const availableProjects = listAvailableProjects();
+  let project = 'chernogolovka';
+  const inputParts = [];
+
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i];
+
+    if (arg === '--project' || arg === '-p') {
+      project = args[i + 1] ?? project;
+      i += 1;
+      continue;
+    }
+
+    if (arg.startsWith('--project=')) {
+      project = arg.slice('--project='.length) || project;
+      continue;
+    }
+
+    inputParts.push(arg);
+  }
+
+  if (!availableProjects.includes(project)) {
+    console.error(`Unknown project "${project}". Available projects: ${availableProjects.join(', ')}`);
+    process.exit(1);
+  }
+
+  return {
+    project,
+    initialInput: inputParts.join(' ').trim(),
+  };
+}
+
+function listAvailableProjects() {
+  return fs
+    .readdirSync(PROJECTS_DIR, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory())
+    .map((entry) => entry.name)
+    .sort();
 }

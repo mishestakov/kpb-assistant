@@ -1,0 +1,27 @@
+{
+  "case_id": "case_123",
+  "conversation_id": "conv_123",
+  "case_status": "new",
+  "summary": "",
+  "known_facts": {
+    "base_price_rub": null,
+    "quoted_prices_rub": {},
+    "tax_included": null,
+    "legal_status": null,
+    "accepts_postpay": null,
+    "placement_format": null,
+    "supported_formats": [],
+    "available_dates": [],
+    "summary_confirmed": false,
+    "tgads_registration_status": null,
+    "tgads_page_id": null,
+    "tax_rate": null,
+    "vat_status": null,
+    "billing_requisites": null,
+    "document_email": null,
+    "accepts_sticker_pack": null,
+    "non_compete_days": null
+  },
+  "blockers": [],
+  "needs_human_review": false
+}

@@ -1,0 +1,37 @@
+{
+  "project_id": "durex_vibes_2025",
+  "brand": "Durex",
+  "product": "Durex / стикерпак Durex Vibes",
+  "placement_window": {
+    "after_date": "2026-01-01"
+  },
+  "placement_format": {
+    "allowed_values": ["photo_post", "video_post"]
+  },
+  "payment_terms": {
+    "mode": "postpay_preferred",
+    "due_in_business_days": null
+  },
+  "product_logistics": {
+    "mode": "brand_files_or_market_promocode",
+    "reimbursement_rub": 0
+  },
+  "project_required_case_fields": [
+    "accepts_sticker_pack"
+  ],
+  "project_blocker_rules": [
+    {
+      "if": "blogger_refuses_sticker_pack",
+      "result": "blocked"
+    }
+  ],
+  "meanings": {
+    "placement_format": "можно согласовывать фото-пост и видео-пост",
+    "payment_terms": "по кампании ориентируемся на постоплату, но спор по оплате не равен мгновенному отказу",
+    "project_required_case_fields": "для этой кампании дополнительно важно отдельно подтвердить готовность к обязательному стикерпаку",
+    "campaign_requirements": {
+      "sticker_pack": "стикерпак обязателен и должен быть опубликован сразу после поста",
+      "brand_safety": "обязательны базовые рамки brand safety без политической и новостной повестки"
+    }
+  }
+}

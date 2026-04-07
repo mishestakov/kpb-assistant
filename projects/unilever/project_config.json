@@ -1,0 +1,35 @@
+{
+  "project_id": "tresemme_bondplex_2025",
+  "brand": "ТРЕСемме",
+  "product": "ТРЕСемме Bondplex",
+  "placement_window": {
+    "after_date": null
+  },
+  "placement_format": {
+    "allowed_values": ["photo_post", "video_post", "found_items_post"]
+  },
+  "payment_terms": {
+    "mode": "postpay_preferred",
+    "due_in_business_days": null
+  },
+  "product_logistics": {
+    "mode": "flexible",
+    "reimbursement_rub": 0
+  },
+  "project_required_case_fields": [
+    "product_mode"
+  ],
+  "project_blocker_rules": [
+    {
+      "if": "blogger_requires_physical_product_only",
+      "result": "needs_human_review"
+    }
+  ],
+  "meanings": {
+    "placement_format": "можно согласовывать фото-пост, видео-пост и формат находки",
+    "payment_terms": "по кампании ориентируемся на постоплату, но спор по оплате требует human review, а не жесткого отказа",
+    "product_logistics": "можно работать по файлам бренда, скрину товара, self-order по промокоду или живому продукту, если это отдельно потребуется",
+    "pricing_rules": "цена может зависеть от количества SKU, это нужно отдельно уточнять, если тема всплывает",
+    "project_required_case_fields": "для этой кампании дополнительно важно понять режим продукта: файлы бренда, скрин, self-order или живой продукт"
+  }
+}
