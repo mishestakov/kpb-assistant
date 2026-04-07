@@ -252,7 +252,32 @@ function updateCaseStateFromParsed(parsed) {
   const updates = parsed.fact_updates && typeof parsed.fact_updates === 'object' ? parsed.fact_updates : {};
 
   if (Object.hasOwn(updates, 'available_dates')) {
-    updates.available_dates = normalizeAvailableDates(updates.available_dates, bundle.projectMeta.placement_after_date);
+    const originalAvailability = updates.available_dates;
+    updates.available_dates = normalizeAvailableDates(originalAvailability, bundle.projectMeta.placement_after_date);
+
+    if (!Object.hasOwn(updates, 'availability_note')) {
+      const inferredAvailabilityNote = inferAvailabilityNote(originalAvailability);
+      if (inferredAvailabilityNote) {
+        updates.availability_note = inferredAvailabilityNote;
+      }
+    }
+  }
+
+  if (Object.hasOwn(updates, 'placement_format')) {
+    const coercedPlacement = coercePlacementUpdate(updates.placement_format);
+    delete updates.placement_format;
+
+    if (coercedPlacement.placement_format !== undefined) {
+      updates.placement_format = coercedPlacement.placement_format;
+    }
+
+    if (coercedPlacement.supported_formats !== undefined && !Object.hasOwn(updates, 'supported_formats')) {
+      updates.supported_formats = coercedPlacement.supported_formats;
+    }
+  }
+
+  if (Object.hasOwn(updates, 'supported_formats')) {
+    updates.supported_formats = normalizeSupportedFormats(updates.supported_formats);
   }
 
   for (const [key, value] of Object.entries(updates)) {
@@ -300,6 +325,31 @@ function updateCaseStateFromParsed(parsed) {
   bundle.caseState = nextState;
 }
 
+function normalizeSupportedFormats(value) {
+  const allowed = new Set(['photo_post', 'video_post', 'found_items_post']);
+  const rawItems = Array.isArray(value) ? value : typeof value === 'string' ? [value] : [];
+
+  return Array.from(
+    new Set(
+      rawItems.filter((item) => typeof item === 'string' && allowed.has(item))
+    )
+  );
+}
+
+function coercePlacementUpdate(value) {
+  const normalized = normalizeSupportedFormats(value);
+
+  if (normalized.length === 1) {
+    return { placement_format: normalized[0] };
+  }
+
+  if (normalized.length > 1) {
+    return { supported_formats: normalized };
+  }
+
+  return {};
+}
+
 
 function normalizeAvailableDates(value, afterDate) {
   if (!Array.isArray(value)) return value;
@@ -328,6 +378,24 @@ function normalizeAvailableDates(value, afterDate) {
   }
 
   return Array.from(new Set(normalized));
+}
+
+function inferAvailabilityNote(value) {
+  if (typeof value === 'string' && value.trim()) {
+    return value.trim();
+  }
+
+  if (!Array.isArray(value)) return null;
+
+  const noteParts = value.filter(
+    (item) =>
+      typeof item === 'string' &&
+      !/^\d{4}-\d{2}-\d{2}$/.test(item) &&
+      !/^\d{1,2}$/.test(item)
+  );
+
+  if (noteParts.length === 0) return null;
+  return noteParts.join(', ');
 }
 
 function syncBlocker(blockers, isActive, blockerName) {
