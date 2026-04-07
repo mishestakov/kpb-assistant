@@ -1,0 +1,27 @@
+{
+  "case_id": "case_123",
+  "conversation_id": "conv_123",
+  "case_status": "new",
+  "summary": "",
+  "price_captured": false,
+  "known_facts": {
+    "base_price_rub": null,
+    "tax_included": null,
+    "legal_status": null,
+    "accepts_postpay": null,
+    "placement_format": null,
+    "available_dates": []
+  },
+  "collected_checkpoints": [],
+  "missing_checkpoints": [
+    "placement_format",
+    "base_price_rub",
+    "tax_included",
+    "legal_status",
+    "accepts_postpay",
+    "available_dates"
+  ],
+  "blockers": [],
+  "next_action": "start_outreach",
+  "needs_human_review": false
+}
