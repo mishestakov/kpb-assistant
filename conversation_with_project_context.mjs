@@ -1,0 +1,379 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import readline from 'node:readline/promises';
+import { stdin as inputStream, stdout as outputStream } from 'node:process';
+import OpenAI from '/Users/mikeshestakov/eliza/node_modules/openai/index.mjs';
+
+const BUNDLE_DIR = '/Users/mikeshestakov/dialogs/prototype/minimal_request_bundle';
+const ELIZA_ENV_PATH = '/Users/mikeshestakov/eliza/.env';
+const LOGS_DIR = path.join(BUNDLE_DIR, 'logs');
+const FILES = {
+  systemPrompt: path.join(BUNDLE_DIR, '01_system_prompt.md'),
+  projectKnowledge: path.join(BUNDLE_DIR, '02_project_knowledge_file.md'),
+  projectConfig: path.join(BUNDLE_DIR, '03_project_config.json'),
+  caseState: path.join(BUNDLE_DIR, '04_case_state.json'),
+  contactStatus: path.join(BUNDLE_DIR, '05_contact_status.json'),
+  caseStatusFlow: path.join(BUNDLE_DIR, '07_case_status_flow.json'),
+  caseUpdatePolicy: path.join(BUNDLE_DIR, '08_case_update_policy.json')
+};
+
+loadEnvFile(ELIZA_ENV_PATH);
+
+const apiKey = process.env.ELIZA_KEY;
+const baseURL = process.env.ELIZA_BASE_URL ?? 'https://api.eliza.yandex.net/openai/v1';
+const model = process.env.ELIZA_RESPONSES_MODEL ?? 'gpt-5.4-mini';
+const initialInput = process.argv.slice(2).join(' ').trim() || 'Начни переписку первым сообщением блогеру.';
+
+if (!apiKey) {
+  console.error('Missing ELIZA_KEY in .env or environment');
+  process.exit(1);
+}
+
+const client = new OpenAI({
+  apiKey,
+  baseURL,
+  defaultHeaders: {
+    'Need-Raw-Answer': 'true',
+  },
+});
+
+const bundle = buildBundle();
+const conversation = await client.conversations.create({
+  metadata: {
+    flow: 'project-context',
+    project_id: bundle.projectConfig.project_id,
+    case_id: bundle.caseState.case_id,
+  },
+});
+
+fs.mkdirSync(LOGS_DIR, { recursive: true });
+const sessionStartedAt = new Date().toISOString().replace(/[:.]/g, '-');
+const sessionLogPath = path.join(LOGS_DIR, `${sessionStartedAt}__${conversation.id}.jsonl`);
+
+let lastCaseStateItemId = null;
+let lastRuntimeTaskItemId = null;
+
+await bootstrapConversation();
+
+const rl = readline.createInterface({
+  input: inputStream,
+  output: outputStream,
+});
+
+console.log(`conversation_id=${conversation.id}`);
+console.log(`log_file=${sessionLogPath}`);
+console.log('Type blogger messages below. Commands: /exit');
+
+await runTurn(initialInput);
+
+while (true) {
+  const userText = (await rl.question('\nyou> ')).trim();
+  if (!userText) continue;
+  if (userText === '/exit') break;
+  await runTurn(userText);
+}
+
+rl.close();
+
+function buildBundle() {
+  return {
+    systemPrompt: readText(FILES.systemPrompt),
+    projectKnowledge: readText(FILES.projectKnowledge),
+    projectConfig: readJson(FILES.projectConfig),
+    caseState: readJson(FILES.caseState),
+    contactStatus: readJson(FILES.contactStatus),
+    caseStatusFlow: readJson(FILES.caseStatusFlow),
+    caseUpdatePolicy: readJson(FILES.caseUpdatePolicy)
+  };
+}
+
+function buildBootstrapItems(bundle) {
+  return [
+    { role: 'system', content: bundle.systemPrompt },
+    { role: 'developer', content: `PROJECT_CONFIG_JSON\n${JSON.stringify(bundle.projectConfig, null, 2)}` },
+    { role: 'developer', content: `PROJECT_KNOWLEDGE_MD\n${bundle.projectKnowledge}` },
+    { role: 'developer', content: `CONTACT_STATUS_JSON\n${JSON.stringify(bundle.contactStatus, null, 2)}` },
+    { role: 'developer', content: `CASE_STATUS_FLOW_JSON\n${JSON.stringify(bundle.caseStatusFlow, null, 2)}` },
+    { role: 'developer', content: `CASE_UPDATE_POLICY_JSON\n${JSON.stringify(bundle.caseUpdatePolicy, null, 2)}` },
+  ];
+}
+
+function buildRuntimeTask(mode, latestIncomingMessage) {
+  return {
+    runtime_task: {
+      mode,
+      latest_incoming_message: latestIncomingMessage,
+    },
+    response_json_shape: {
+      draft_message: 'string',
+      should_reply_now: true,
+      state_changed: false,
+      case_status: 'new|negotiating|ready_for_manager|finalized|blocked|needs_human_review',
+      fact_updates: {},
+      flags: {
+        blogger_requires_prepay: false,
+        smz_refuses_tgads: false,
+        needs_human_review: false,
+      },
+      summary_update: 'short string or empty string',
+    },
+    update_policy: {
+      update_case_only: true,
+      update_contact_memory_now: false,
+    },
+  };
+}
+
+async function runTurn(turnInput) {
+  const mode = turnInput === initialInput ? 'start_outreach' : 'reply_to_incoming_message';
+  lastCaseStateItemId = await replaceContextItem(
+    conversation.id,
+    lastCaseStateItemId,
+    `CASE_STATE_JSON\n${JSON.stringify(bundle.caseState, null, 2)}`,
+  );
+  lastRuntimeTaskItemId = await replaceRuntimeTaskItem(
+    conversation.id,
+    lastRuntimeTaskItemId,
+    JSON.stringify(buildRuntimeTask(mode, mode === 'reply_to_incoming_message' ? turnInput : null), null, 2),
+  );
+
+  const response = await client.responses.create({
+    model,
+    conversation: conversation.id,
+    input: turnInput,
+    prompt_cache_key: `project-context:${model}:${bundle.projectConfig.project_id}`,
+    prompt_cache_retention: '24h',
+  });
+
+  const outputText = extractOutputText(response);
+  let parsed = null;
+
+  try {
+    parsed = JSON.parse(outputText);
+  } catch {
+    parsed = null;
+  }
+
+  appendLogEntry({
+    timestamp: new Date().toISOString(),
+    conversation_id: conversation.id,
+    mode,
+    input: turnInput,
+    raw_output_text: outputText,
+    parsed_output: parsed,
+    usage: response.usage ?? null,
+    response_id: response.id ?? null,
+  });
+
+  if (parsed) {
+    updateCaseStateFromParsed(parsed);
+  }
+
+  if (parsed) {
+    console.log('\n=== Assistant JSON ===');
+    console.log(JSON.stringify(parsed, null, 2));
+    if (parsed.draft_message) {
+      console.log('\n=== Draft Message ===');
+      console.log(parsed.draft_message);
+    }
+  } else {
+    console.log('\n=== Raw Output ===');
+    console.log(outputText);
+  }
+
+  if (response.usage) {
+    console.log('\n=== Usage ===');
+    console.log(JSON.stringify(response.usage, null, 2));
+  }
+}
+
+async function replaceRuntimeTaskItem(conversationId, currentItemId, content) {
+  return replaceContextItem(conversationId, currentItemId, content);
+}
+
+async function replaceContextItem(conversationId, currentItemId, content) {
+  if (currentItemId) {
+    await client.conversations.items.delete(currentItemId, {
+      conversation_id: conversationId,
+    });
+  }
+
+  const created = await client.conversations.items.create(conversationId, {
+    items: [
+      {
+        type: 'message',
+        role: 'developer',
+        content,
+      },
+    ],
+  });
+
+  return created.data?.[0]?.id ?? null;
+}
+
+async function bootstrapConversation() {
+  for (const item of buildBootstrapItems(bundle)) {
+    await client.conversations.items.create(conversation.id, {
+      items: [
+        {
+          type: 'message',
+          role: item.role,
+          content: item.content,
+        },
+      ],
+    });
+  }
+
+  lastCaseStateItemId = await replaceContextItem(
+    conversation.id,
+    null,
+    `CASE_STATE_JSON\n${JSON.stringify(bundle.caseState, null, 2)}`,
+  );
+  lastRuntimeTaskItemId = await replaceRuntimeTaskItem(
+    conversation.id,
+    null,
+    JSON.stringify(buildRuntimeTask('start_outreach', null), null, 2),
+  );
+}
+
+function updateCaseStateFromParsed(parsed) {
+  const nextState = structuredClone(bundle.caseState);
+  const updates = parsed.fact_updates && typeof parsed.fact_updates === 'object' ? parsed.fact_updates : {};
+
+  if (Object.hasOwn(updates, 'available_dates')) {
+    updates.available_dates = normalizeAvailableDates(updates.available_dates, bundle.projectConfig.placement_window?.after_date);
+  }
+
+  for (const [key, value] of Object.entries(updates)) {
+    nextState.known_facts[key] = value;
+  }
+
+  if (updates.placement_format && !Object.hasOwn(updates, 'base_price_rub')) {
+    const quoted = {
+      ...(nextState.known_facts.quoted_prices_rub ?? {}),
+      ...(updates.quoted_prices_rub ?? {}),
+    };
+    if (quoted[updates.placement_format] != null) {
+      nextState.known_facts.base_price_rub = quoted[updates.placement_format];
+    }
+  }
+
+  if (typeof parsed.case_status === 'string' && parsed.case_status) {
+    nextState.case_status = parsed.case_status;
+  }
+
+  if (typeof parsed.summary_update === 'string' && parsed.summary_update.trim()) {
+    nextState.summary = parsed.summary_update.trim();
+  }
+
+  const flags = parsed.flags && typeof parsed.flags === 'object' ? parsed.flags : {};
+  const blockers = new Set(nextState.blockers ?? []);
+
+  syncBlocker(blockers, flags.blogger_requires_prepay === true, 'blogger_requires_prepay');
+  syncBlocker(blockers, flags.smz_refuses_tgads === true, 'smz_refuses_tgads');
+
+  if (updates.accepts_postpay === true) {
+    blockers.delete('blogger_requires_prepay');
+  }
+
+  nextState.blockers = Array.from(blockers);
+  nextState.needs_human_review = flags.needs_human_review === true || nextState.case_status === 'needs_human_review';
+
+  if (updates.accepts_postpay === true && nextState.blockers.length === 0 && ['blocked', 'needs_human_review'].includes(nextState.case_status)) {
+    nextState.case_status = 'negotiating';
+    nextState.needs_human_review = false;
+  }
+
+  bundle.caseState = nextState;
+}
+
+function normalizeAvailableDates(value, afterDate) {
+  if (!Array.isArray(value)) return value;
+
+  const after = typeof afterDate === 'string' ? new Date(`${afterDate}T00:00:00Z`) : null;
+  const year = after ? after.getUTCFullYear() : null;
+  const month = after ? after.getUTCMonth() + 1 : null;
+  const normalized = [];
+
+  for (const item of value) {
+    if (typeof item === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(item)) {
+      if (!after || new Date(`${item}T00:00:00Z`) >= after) {
+        normalized.push(item);
+      }
+      continue;
+    }
+
+    const numeric = typeof item === 'number' ? item : typeof item === 'string' && /^\d{1,2}$/.test(item) ? Number(item) : null;
+    if (numeric == null || year == null || month == null) continue;
+
+    const iso = `${year}-${String(month).padStart(2, '0')}-${String(numeric).padStart(2, '0')}`;
+    const date = new Date(`${iso}T00:00:00Z`);
+    if (!after || date >= after) {
+      normalized.push(iso);
+    }
+  }
+
+  return Array.from(new Set(normalized));
+}
+
+function syncBlocker(blockers, isActive, blockerName) {
+  if (isActive) {
+    blockers.add(blockerName);
+    return;
+  }
+
+  blockers.delete(blockerName);
+}
+
+function readText(filePath) {
+  return fs.readFileSync(filePath, 'utf8').trim();
+}
+
+function readJson(filePath) {
+  return JSON.parse(fs.readFileSync(filePath, 'utf8'));
+}
+
+function loadEnvFile(filePath) {
+  if (!fs.existsSync(filePath)) return;
+
+  const content = fs.readFileSync(filePath, 'utf8');
+  for (const rawLine of content.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith('#')) continue;
+
+    const separatorIndex = line.indexOf('=');
+    if (separatorIndex === -1) continue;
+
+    const key = line.slice(0, separatorIndex).trim();
+    let value = line.slice(separatorIndex + 1).trim();
+
+    if ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'"))) {
+      value = value.slice(1, -1);
+    }
+
+    if (!(key in process.env)) {
+      process.env[key] = value;
+    }
+  }
+}
+
+function extractOutputText(payload) {
+  if (typeof payload?.output_text === 'string' && payload.output_text.length > 0) {
+    return payload.output_text;
+  }
+
+  for (const item of payload?.output ?? []) {
+    if (item?.type !== 'message') continue;
+    for (const content of item.content ?? []) {
+      if (content?.type === 'output_text' && typeof content.text === 'string') {
+        return content.text;
+      }
+    }
+  }
+
+  return null;
+}
+
+function appendLogEntry(entry) {
+  fs.appendFileSync(sessionLogPath, `${JSON.stringify(entry)}\n`, 'utf8');
+}
